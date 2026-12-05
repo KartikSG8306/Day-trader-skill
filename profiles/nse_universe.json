@@ -1,0 +1,7 @@
+{
+  "verify": "Illustrative sample only; this is not the NIFTY 50 constituent list. Replace with current official constituents.",
+  "symbols": [
+    {"symbol": "REPLACE_ME_1", "name": "Sample placeholder", "sector": ""},
+    {"symbol": "REPLACE_ME_2", "name": "Sample placeholder", "sector": ""}
+  ]
+}

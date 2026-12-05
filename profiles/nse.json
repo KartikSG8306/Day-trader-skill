@@ -1,0 +1,25 @@
+{
+  "name": "India NSE cash equity intraday",
+  "timezone": "Asia/Kolkata",
+  "session_open": "09:15",
+  "session_close": "15:30",
+  "bar_minutes": 5,
+  "bars_per_session": 75,
+  "currency": "INR",
+  "currency_symbol": "₹",
+  "tick_size": 0.05,
+  "holiday_file": "profiles/nse_holidays.json",
+  "default_flat_by": "VERIFY_SET_BEFORE_USE",
+  "data_source": "yahoo",
+  "symbol_suffix": ".NS",
+  "enabled_skills": [
+    "trader-scanner", "trader-news", "trader-entry", "trader-exit",
+    "trader-timemachine", "trader-budget", "trader-risk", "trader-broker",
+    "trader-alerts", "trader-journal", "trader-paperbot"
+  ],
+  "verify": [
+    "Set default_flat_by to a time earlier than Dhan's intraday auto-square-off, after verifying the current broker rule.",
+    "NSE holiday calendar is an empty template; populate it from the official NSE calendar.",
+    "Tick size and all market rules should be checked against current official exchange and broker information."
+  ]
+}

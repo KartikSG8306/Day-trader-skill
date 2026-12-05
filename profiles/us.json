@@ -1,0 +1,21 @@
+{
+  "name": "United States (starter baseline)",
+  "timezone": "America/New_York",
+  "session_open": "09:30",
+  "session_close": "16:00",
+  "bar_minutes": 5,
+  "bars_per_session": 78,
+  "currency": "USD",
+  "currency_symbol": "$",
+  "tick_size": 0.01,
+  "holiday_file": "profiles/us_holidays.json",
+  "default_flat_by": "15:55",
+  "data_source": "yahoo",
+  "symbol_suffix": "",
+  "enabled_skills": [
+    "trader-scanner", "trader-news", "trader-entry", "trader-exit",
+    "trader-timemachine", "trader-budget", "trader-risk", "trader-broker",
+    "trader-alerts", "trader-pelosi", "trader-analyst"
+  ],
+  "verify": ["Starter baseline only: reconcile every field with the upstream repository before claiming US behavior is unchanged."]
+}

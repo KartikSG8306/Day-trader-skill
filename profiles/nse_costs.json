@@ -1,0 +1,11 @@
+{
+  "verify": "PLACEHOLDERS ONLY. Enter current charges from Dhan's published tariff and official fee schedules before interpreting paper results.",
+  "currency": "INR",
+  "brokerage_per_order": {"value": null, "verify": "Confirm Dhan brokerage for the applicable cash intraday product."},
+  "stt_rate": {"value": null, "verify": "Confirm current STT applicability and rate for this transaction type."},
+  "exchange_transaction_rate": {"value": null, "verify": "Confirm current NSE transaction charges and calculation basis."},
+  "sebi_fee_rate": {"value": null, "verify": "Confirm current SEBI fee and calculation basis."},
+  "stamp_duty_rate": {"value": null, "verify": "Confirm current stamp duty applicability and rate."},
+  "gst_rate": {"value": null, "verify": "Confirm current GST rate and charge base."},
+  "slippage_ticks_per_side": {"value": null, "verify": "Choose a conservative slippage assumption from observed fills; do not leave unset for costed results."}
+}
