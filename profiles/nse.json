@@ -5,6 +5,8 @@
   "session_close": "15:30",
   "bar_minutes": 5,
   "bars_per_session": 75,
+  "no_entries_before": "09:30",
+  "no_entries_after": "15:00",
   "currency": "INR",
   "currency_symbol": "₹",
   "tick_size": 0.05,
@@ -12,6 +14,13 @@
   "default_flat_by": "VERIFY_SET_BEFORE_USE",
   "data_source": "yahoo",
   "symbol_suffix": ".NS",
+  "liquidity_filter": {
+    "enabled": false,
+    "minimum_price_inr": null,
+    "minimum_average_daily_traded_value_inr": null,
+    "minimum_average_daily_volume": null,
+    "verify": "Set thresholds from observed data and written risk limits before enabling."
+  },
   "enabled_skills": [
     "trader-scanner", "trader-news", "trader-entry", "trader-exit",
     "trader-timemachine", "trader-budget", "trader-risk", "trader-broker",
@@ -20,6 +29,7 @@
   "verify": [
     "Set default_flat_by to a time earlier than Dhan's intraday auto-square-off, after verifying the current broker rule.",
     "NSE holiday calendar is an empty template; populate it from the official NSE calendar.",
-    "Tick size and all market rules should be checked against current official exchange and broker information."
+    "Tick size and all market rules should be checked against current official exchange and broker information.",
+    "The entry window carries over the upstream 15-minute opening wait and 30-minute pre-close cutoff; review these user-configurable choices."
   ]
 }

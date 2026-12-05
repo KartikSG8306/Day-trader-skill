@@ -1,11 +1,12 @@
 {
-  "verify": "PLACEHOLDERS ONLY. Enter current charges from Dhan's published tariff and official fee schedules before interpreting paper results.",
+  "verify": "PLACEHOLDERS ONLY. Enter current charges and their calculation bases from Dhan's published tariff and official fee schedules. Mark each item verified only after checking.",
   "currency": "INR",
-  "brokerage_per_order": {"value": null, "verify": "Confirm Dhan brokerage for the applicable cash intraday product."},
-  "stt_rate": {"value": null, "verify": "Confirm current STT applicability and rate for this transaction type."},
-  "exchange_transaction_rate": {"value": null, "verify": "Confirm current NSE transaction charges and calculation basis."},
-  "sebi_fee_rate": {"value": null, "verify": "Confirm current SEBI fee and calculation basis."},
-  "stamp_duty_rate": {"value": null, "verify": "Confirm current stamp duty applicability and rate."},
-  "gst_rate": {"value": null, "verify": "Confirm current GST rate and charge base."},
-  "slippage_ticks_per_side": {"value": null, "verify": "Choose a conservative slippage assumption from observed fills; do not leave unset for costed results."}
+  "brokerage": {"value": null, "basis": null, "verified": false, "verify": "Rupees per executed order; confirm current Dhan cash intraday brokerage."},
+  "stt": {"value": null, "basis": null, "verified": false, "verify": "Rate and turnover basis must be confirmed for this transaction type."},
+  "exchange_transaction": {"value": null, "basis": null, "verified": false, "verify": "Rate and turnover basis must be confirmed from current NSE charges."},
+  "sebi": {"value": null, "basis": null, "verified": false, "verify": "Rate and turnover basis must be confirmed from current SEBI fee schedule."},
+  "stamp_duty": {"value": null, "basis": null, "verified": false, "verify": "Rate and turnover side must be confirmed from the applicable schedule."},
+  "gst": {"value": null, "basis": null, "verified": false, "verify": "Rate and charge base must be confirmed from current official and broker schedules."},
+  "slippage_ticks_per_side": {"value": null, "basis": null, "verified": false, "verify": "Choose a conservative value from observed paper/live quote conditions; basis is ticks per side."},
+  "supported_bases": ["per_order", "buy_turnover", "sell_turnover", "round_trip_turnover", "fees_before_gst", "per_side"]
 }

@@ -5,6 +5,8 @@
   "session_close": "16:00",
   "bar_minutes": 5,
   "bars_per_session": 78,
+  "no_entries_before": "09:45",
+  "no_entries_after": "15:30",
   "currency": "USD",
   "currency_symbol": "$",
   "tick_size": 0.01,
@@ -17,5 +19,5 @@
     "trader-timemachine", "trader-budget", "trader-risk", "trader-broker",
     "trader-alerts", "trader-pelosi", "trader-analyst"
   ],
-  "verify": ["Starter baseline only: reconcile every field with the upstream repository before claiming US behavior is unchanged."]
+  "verify": ["Session and ticker behavior are preserved from the upstream repo; holiday data copied from its current 2026-2027 calendar and must be extended/verified for later years."]
 }

@@ -1,4 +1,4 @@
-# Daily workflow — NSE cash equity paper trading
+# Daily workflow: NSE cash equity paper trading
 
 All times below are Indian Standard Time (Asia/Kolkata). This is a starter checklist; it does not send orders.
 

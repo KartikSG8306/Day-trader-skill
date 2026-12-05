@@ -1,5 +1,6 @@
 {
   "verify": "EMPTY TEMPLATE: fill from the official NSE holiday list. Do not assume missing dates are trading days.",
+  "verified_years": [],
   "holidays": [],
   "special_sessions": []
 }
