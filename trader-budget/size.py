@@ -56,7 +56,8 @@ import os as _os
 import sys as _sys
 
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
-from common.market_profile import activate_profile, consume_market_argument
+from common.market_profile import activate_profile, consume_market_argument, load_profile
+from common.market_math import cost_to_risk, load_cost_config
 import datetime
 import json
 import math
@@ -89,6 +90,7 @@ DEFAULTS = {
     "pdt_guard": False,
 }
 EPS = 1e-9
+MARKET_PROFILE = load_profile("us")
 FRESH_MINUTES = 15
 SETUP_WORDS = {"orb": "opening-range breakout", "flag": "flag", "bounce": "oversold bounce"}
 
@@ -373,11 +375,28 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     if max_loss:
         limits.append({"name": "max loss", "usd": max_loss, "per": risk, "shares": shares_for(max_loss, risk),
                        "how": "%s max loss / %s risk a share" % (money(max_loss), _price(risk))})
-    cap_pct = _f(c.get("max_position_pct"))
+    nse = "nse" in str(getattr(MARKET_PROFILE, "name", "")).lower() or "india" in str(getattr(MARKET_PROFILE, "name", "")).lower()
+    if nse:
+        if "max_position_pct_of_capital" in (cfg or {}):
+            cap_pct = _f(c.get("max_position_pct_of_capital"))
+        elif "max_position_pct" in (cfg or {}):
+            cap_pct = _f(c.get("max_position_pct"))
+        else:
+            cap_pct = 100.0
+    else:
+        cap_pct = _f(c.get("max_position_pct"))
+    if nse and (cap_pct is None or not 0 < cap_pct <= 100):
+        raise SizeError("max_position_pct_of_capital must be above 0 and at most 100")
+    hard_position_cap = _f(c.get("max_position_value_inr")) if nse else None
+    if hard_position_cap is not None and hard_position_cap <= 0:
+        raise SizeError("max_position_value_inr must be positive when set")
     if cap_pct:
         cap = round(budget * cap_pct / 100.0, 2)
+        if hard_position_cap is not None:
+            cap = min(cap, hard_position_cap)
         limits.append({"name": "position cap", "usd": cap, "per": ref, "shares": shares_for(cap, ref),
-                       "how": "%s%% of %s = %s / %s" % (_num(cap_pct), money(budget), money(cap), _price(ref))})
+                       "how": "%s%% of %s, rupee cap %s = %s / %s" % (_num(cap_pct), money(budget),
+                                                                          money(cap), money(cap), _price(ref))})
     max_order = _f(c.get("max_order_usd"))
     if max_order:
         limits.append({"name": "max order", "usd": max_order, "per": ref, "shares": shares_for(max_order, ref),
@@ -386,6 +405,8 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
                    "how": "%s = %s / %s" % (cash_note, money(available), _price(ref))})
 
     qty = max(0, min(l["shares"] for l in limits))
+    quantity_before_position_cap = min((l["shares"] for l in limits if l["name"] != "position cap"),
+                                       default=qty)
     bound = [l["name"] for l in limits if l["shares"] == qty]
     for l in limits:
         l["binds"] = l["name"] == bound[0]
@@ -407,6 +428,18 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     elif cost < float(c.get("min_order_usd") or 0) - 0.005:
         refusal = ("%d share%s of %s is %s, under your %s minimum order. No order."
                    % (qty, "" if qty == 1 else "s", sym, money(cost), money(c["min_order_usd"])))
+    cost_guard = None
+    if nse and qty > 0:
+        cost_file = c.get("costs_file") or "profiles/nse_costs.json"
+        try:
+            cost_guard = cost_to_risk(ref, stop, qty, 0.05, load_cost_config(__import__("pathlib").Path(cost_file)))
+        except (OSError, ValueError) as exc:
+            raise SizeError("cannot calculate NSE cost-to-risk guard: %s" % exc)
+        limit_ratio = float(c.get("max_cost_to_risk", 0.20))
+        if cost_guard["cost_to_risk"] > limit_ratio and not refusal:
+            refusal = ("estimated round-trip cost ₹%.2f is %.2f%% of ₹%.2f stop risk, over max_cost_to_risk %.2f; "
+                       "skip this trade" % (cost_guard["cost_inr"], cost_guard["cost_to_risk"] * 100,
+                                             cost_guard["risk_inr"], limit_ratio))
     return {
         "symbol": sym, "side": "buy", "setup": plan.get("setup", ""), "date": plan.get("date"),
         "entry_time": plan.get("entry_time", ""), "entry_plan": round_cent(entry_plan),
@@ -415,7 +448,10 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
         "stop_label": plan.get("stop_label", ""), "target_label": plan.get("target_label", ""),
         "budget": budget, "cash_buffer_pct": buf_pct, "cash_buffer": cash_buffer, "cash_available": available,
         "max_loss_per_trade_usd": max_loss, "limits": limits, "qty": qty, "bound_by": bound[0],
-        "cost": cost, "max_loss": loss, "flat_by": plan.get("flat_by") or c.get("flat_by"),
+        "cost": cost, "max_loss": loss, "cost_guard": cost_guard,
+        "quantity_before_position_cap": quantity_before_position_cap,
+        "cap_reduced_quantity": qty < quantity_before_position_cap,
+        "flat_by": plan.get("flat_by") or c.get("flat_by"),
         "order_type": "limit" if limit is not None else "market", "refusal": refusal,
     }
 
@@ -454,6 +490,9 @@ def plan_report(s, order, notes=()):
     lines.append("Stop %s%s. Target %s%s." % (_price(s["stop"]), (": " + s["stop_label"]) if s["stop_label"] else "",
                                              _price(s["target"]),
                                              (": " + s["target_label"]) if s["target_label"] else ""))
+    if s.get("cap_reduced_quantity"):
+        lines.append("Position cap reduced size from %d to %d shares (max position %s)." % (
+            s["quantity_before_position_cap"], s["qty"], money(s["limits"][[x["name"] for x in s["limits"]].index("position cap")]["usd"])))
     for n in notes:
         lines.append(n)
     src = {"plan": "the plan's entry", "price": "the latest price, above the plan's entry",
@@ -851,6 +890,8 @@ def run_weights(a, cfg):
 
 def main(argv=None):
     argv, _market_profile = consume_market_argument(argv)
+    global MARKET_PROFILE
+    MARKET_PROFILE = _market_profile
     activate_profile(globals(), _market_profile)
     ap = argparse.ArgumentParser(description="Size a day trade to your budget and max loss (trader-budget).")
     ap.add_argument("--plan", default="trader/plan.json", help="the trade plan (default trader/plan.json)")

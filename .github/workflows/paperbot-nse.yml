@@ -1,0 +1,30 @@
+name: NSE paperbot
+
+on:
+  schedule:
+    - cron: "30 3 * * 1-5" # 09:00 Asia/Kolkata
+    - cron: "10 10 * * 1-5" # 15:40 Asia/Kolkata
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  paper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run premarket or end-of-day paper workflow
+        env:
+          PAPERBOT_SYMBOLS: ${{ vars.PAPERBOT_SYMBOLS }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ "$(date -u +%H%M)" = "0330" ]; then
+            python scripts/run_daily.py premarket
+          else
+            python scripts/run_daily.py eod
+          fi

@@ -8,8 +8,10 @@
   "hard_stop_daily_loss": true,
   "max_trades_per_day": 3,
   "max_open_positions": 1,
-  "max_position_percent": 75,
+  "max_position_percent": 100,
+  "max_position_pct_of_capital": 100,
   "max_position_value_inr": null,
+  "max_cost_to_risk": 0.20,
   "allow_short": false,
   "allow_margin": false,
   "require_stop": true,
@@ -17,7 +19,8 @@
   "no_entries_last_minutes": 30,
   "verify_limits": [
     "The 15-minute opening wait and 30-minute pre-close window carry over the upstream defaults and are configurable choices, not evidence they improve results.",
-    "Three trades per day and a 75 percent position cap carry over the upstream US example settings; review them for the INR paper account.",
-    "Set max_position_value_inr if a separate hard rupee cap is needed."
+    "Three trades per day carries over the upstream US example setting; review it for the INR paper account.",
+    "The capital percentage cap defaults to 100 percent. Set max_position_value_inr if a separate hard rupee cap is needed.",
+    "The max_cost_to_risk default of 0.20 blocks trades whose estimated round-trip costs exceed 20 percent of stop risk."
   ]
 }

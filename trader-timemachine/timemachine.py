@@ -378,6 +378,7 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
     rng = random.Random(seed)
     choice = rng.choice
     outcomes, closes, paths, net_per_share, cost_per_share = [], [], [], [], []
+    sensitivity_nets = {ticks: [] for ticks in (1, 2, 3)}
     for n in range(replays):
         p = entry
         outcome = None
@@ -412,6 +413,11 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
             cost = round_trip_cost(entry, exit_price, quantity, TICK_SIZE, cost_config)
             net_per_share.append(cost["net_pnl"] / quantity)
             cost_per_share.append(cost["total"] / quantity)
+            for ticks in sensitivity_nets:
+                alternate = {**cost_config, "slippage_ticks_per_side": {
+                    **cost_config["slippage_ticks_per_side"], "value": ticks}}
+                sensitivity_nets[ticks].append(round_trip_cost(entry, exit_price, quantity,
+                                                               TICK_SIZE, alternate)["net_pnl"])
         if keep:
             paths.append(path)
     cnt = {x: outcomes.count(x) for x in ("target", "stop", "close")}
@@ -453,6 +459,11 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
         "hist": {"lo": round(lo_, 2), "hi": round(hi_, 2), "bins": bins},
     }
     if cost_config is not None:
+        sensitivity = {str(ticks): {
+            "expectancy_after_costs_inr": round(statistics.mean(values), 2),
+            "expectancy_after_costs_per_share": round(statistics.mean(values) / quantity, 2),
+        } for ticks, values in sensitivity_nets.items()}
+        expectancy_2 = sensitivity["2"]["expectancy_after_costs_inr"]
         result.update(
             avg_gross_pnl_per_share=round(statistics.mean(
                 ((target - entry) if long and o == "target" else (stop - entry) if long and o == "stop" else
@@ -464,6 +475,10 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
             avg_R_after_cost=round(statistics.mean(net_per_share) / risk, 3),
             after_cost_positive_probability=round(sum(1 for x in net_per_share if x > 0) / replays, 4),
             cost_quantity=quantity,
+            cost_sensitivity_ticks_per_side=sensitivity,
+            expectancy_positive_at_2_ticks=expectancy_2 > 0,
+            setup_cost_warning="after-cost expectancy is not positive at 2 ticks per side"
+            if expectancy_2 <= 0 else None,
         )
     return result
 
@@ -895,6 +910,14 @@ def report(doc):
             CURRENCY_SYMBOL, ev, m["replays"], m.get("cost_quantity", 1)))
         lines.insert(2, "Before costs: average R %+.3f. After costs: average R %+.3f, average costs %s%.2f per share." % (
             m["avg_R"], m["avg_R_after_cost"], CURRENCY_SYMBOL, m["avg_cost_per_share"]))
+        sens = m.get("cost_sensitivity_ticks_per_side", {})
+        if sens:
+            lines.insert(3, "After-cost expectancy by slippage ticks per side: " + " | ".join(
+                "%s tick%s: %s%.2f" % (ticks, "" if ticks == "1" else "s", CURRENCY_SYMBOL,
+                                       sens[ticks]["expectancy_after_costs_inr"])
+                for ticks in ("1", "2", "3")))
+            if m.get("setup_cost_warning"):
+                lines.insert(4, "COST WARNING: " + m["setup_cost_warning"] + ".")
     if h.get("rule"):
         ru = h["rule"]
         stop_words = {"or_mid": "opening-range midpoint", "or_low": "opening-range low",

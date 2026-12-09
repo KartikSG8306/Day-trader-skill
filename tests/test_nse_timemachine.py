@@ -29,11 +29,24 @@ class NseTimeMachineTests(unittest.TestCase):
                 "entry_time": "10:00", "interval": "5m",
             })
 
-    def test_nse_defaults_refuse_unverified_cost_model(self):
+    def test_nse_profile_cost_model_applies_tax_and_slippage(self):
         config = tm.load_cost_config(__import__("pathlib").Path(__file__).resolve().parents[1]
                                      / "profiles" / "nse_costs.json")
-        with self.assertRaises(tm.CostConfigError):
-            tm.round_trip_cost(100, 101, 1, 0.05, config)
+        costs = tm.round_trip_cost(100, 101, 1, 0.05, config)
+        self.assertEqual(costs["slippage"], 0.1)
+        self.assertIn("ipft", costs)
+        self.assertGreater(costs["total"], 0)
+
+    def test_after_cost_sensitivity_reports_one_two_three_ticks_and_flags_nonpositive(self):
+        config = tm.load_cost_config(__import__("pathlib").Path(__file__).resolve().parents[1]
+                                     / "profiles" / "nse_costs.json")
+        result = tm.simulate([[(1, 1, 1, 1)] for _ in range(3)], 100, 99, 102, 0, 2,
+                             replays=20, seed=1, window=0, cost_config=config, quantity=1)
+        self.assertEqual(set(result["cost_sensitivity_ticks_per_side"]), {"1", "2", "3"})
+        self.assertGreater(result["cost_sensitivity_ticks_per_side"]["1"]["expectancy_after_costs_inr"],
+                           result["cost_sensitivity_ticks_per_side"]["3"]["expectancy_after_costs_inr"])
+        self.assertFalse(result["expectancy_positive_at_2_ticks"])
+        self.assertTrue(result["setup_cost_warning"])
 
 
 if __name__ == "__main__":

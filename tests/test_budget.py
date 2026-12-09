@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
 
 from _load import load, ROOT, FIX
 
@@ -145,6 +146,25 @@ class TheReel(unittest.TestCase):
 
 
 class PlanRules(unittest.TestCase):
+    def test_nse_plan_cost_filter_and_rupee_position_cap(self):
+        from common.market_profile import load_profile
+        original = size.MARKET_PROFILE
+        size.MARKET_PROFILE = load_profile("nse")
+        try:
+            setup = {"symbol": "SYNTHA.NS", "side": "buy", "entry": 100, "stop": 99.99,
+                     "target": 102, "setup": "orb"}
+            config = {"budget": 50000, "cash_buffer_pct": 0, "max_loss_per_trade_usd": 50000,
+                      "max_order_usd": 50000, "min_order_usd": 0,
+                      "max_position_pct_of_capital": 100, "max_position_value_inr": 10000,
+                      "min_reward_risk": 0, "costs_file": str(Path(ROOT) / "profiles" / "nse_costs.json"),
+                      "max_cost_to_risk": 0.20}
+            sized = size.size_trade(setup, config)
+            self.assertEqual(sized["qty"], 100)
+            self.assertTrue(sized["cap_reduced_quantity"])
+            self.assertIn("cost_to_risk", sized["refusal"])
+        finally:
+            size.MARKET_PROFILE = original
+
     def test_zero_shares_is_a_plain_refusal(self):
         s = size.size_trade(plan(stop=300.0), cfg(), today=TODAY)
         self.assertEqual(s["qty"], 0)

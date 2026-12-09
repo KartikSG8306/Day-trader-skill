@@ -68,9 +68,12 @@ from common.market_profile import activate_profile, consume_market_argument
 import datetime
 import hashlib
 import json
+import math
 import os
+from pathlib import Path
 import re
 import sys
+from common.market_math import CostConfigError, cost_to_risk, load_cost_config
 
 DEFAULTS = {
     "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_usd": 4000,
@@ -90,6 +93,7 @@ TYPES = {"market", "limit", "stop", "stop_limit", "trailing_stop"}
 TIFS = {"day", "gtc", "opg", "cls", "ioc", "fok"}
 OCC = re.compile(r"^[A-Z]{1,6}\d{6}[CP]\d{8}$")
 TICKER = re.compile(r"^[A-Z]{1,5}([.\-][A-Z]{1,2})?$")
+NSE_TICKER = re.compile(r"^[A-Z0-9]{1,20}\.NS$")
 HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 CENT = 0.005
 FRESH_MINUTES = 15
@@ -401,7 +405,23 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             loss_today += ml
     placed_keys = {(str(r.get("symbol", "")).upper(), r.get("side")) for r in done_today}
     win_reasons, win_warns = window_check(now_et, c)
-    pdt_n, pdt_list = day_trades(state, today) if c.get("pdt_guard") else (0, [])
+    selected_market = getattr(globals().get("MARKET_PROFILE"), "name", "us").lower()
+    nse_market = "india" in selected_market or "nse" in selected_market
+    nse_costs = None
+    nse_cost_error = None
+    if nse_market:
+        c.setdefault("max_cost_to_risk", 0.20)
+        c.setdefault("max_position_pct_of_capital", (cfg or {}).get("max_position_pct", 100))
+        configured_costs = Path(c.get("costs_file") or (Path(__file__).resolve().parents[1] / "profiles" / "nse_costs.json"))
+        if not configured_costs.is_absolute():
+            configured_costs = Path(__file__).resolve().parents[1] / configured_costs
+        try:
+            nse_costs = load_cost_config(configured_costs)
+        except (OSError, ValueError) as exc:
+            nse_cost_error = str(exc)
+            top_warn.append("NSE cost-to-risk filter could not load cost settings: %s" % exc)
+    pdt_enabled = bool(c.get("pdt_guard")) and "india" not in selected_market and "nse" not in selected_market
+    pdt_n, pdt_list = day_trades(state, today) if pdt_enabled else (0, [])
     seen = set()
     results = []
     batch_entries, batch_loss = 0, 0.0
@@ -484,7 +504,8 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                                "(\"allow_options\": false)" % sym)
             else:
                 warns.append("option order: options can lose 100%% of what you pay")
-        elif sym and ("/" in sym or not TICKER.match(sym)):
+        elif sym and ("/" in sym or not (TICKER.match(sym) or
+                                           ("india" in selected_market or "nse" in selected_market) and NSE_TICKER.match(sym))):
             reasons.append("asset: %s does not look like a US stock or ETF ticker; "
                            "this pack trades stocks and ETFs only" % sym)
 
@@ -556,11 +577,15 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 later.append("cash: leaves %s cash, under your %s%% buffer of %s"
                              % (money(max(after_cash, 0)), _pct(c["cash_buffer_pct"]), money(buffer_usd)))
             pos_after = held_value + value
-            limit = total * float(c.get("max_position_pct") or 100) / 100.0
+            position_pct = float(c.get("max_position_pct_of_capital", c.get("max_position_pct")) or 100)
+            limit = total * position_pct / 100.0
+            hard_cap = _f(c.get("max_position_value_inr")) if nse_market else None
+            if hard_cap is not None:
+                limit = min(limit, hard_cap)
             if total > 0 and pos_after > limit + CENT:
                 later.append("position: %s would be %s, %.1f%% of the %s account, over your %s%% cap"
                              % (sym, money(pos_after), 100.0 * pos_after / total, money(total),
-                                _pct(c["max_position_pct"])))
+                                _pct(position_pct)))
         if side == "sell" and sym and kind == "entry":
             if q is not None:
                 over = q > held + 1e-9
@@ -575,6 +600,8 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         # day-trade checks: stop, loss, reward:risk, daily loss, trades, window, pdt
         max_loss = risk_ps = rr = stop = target = None
         if kind == "entry" and side in ("buy", "sell"):
+            if nse_market and nse_cost_error:
+                later.append("cost-to-risk: cannot load verified NSE cost settings (%s); skip this trade" % nse_cost_error)
             long = side == "buy"
             leg_stop, plan_stop = _f(o.get("stop_loss_stop_price")), _f(plan.get("stop"))
             stop = leg_stop if leg_stop else plan_stop
@@ -600,6 +627,19 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     risk_ps = risk_c / 100.0
                     shares = q if q is not None else ((value or 0) / ref)
                     max_loss = round(shares * risk_ps, 2)
+                    if nse_market and long and nse_costs is not None:
+                        try:
+                            modeled_qty = max(1, int(math.ceil(float(shares))))
+                            guard = cost_to_risk(ref, stop, modeled_qty, 0.05, nse_costs)
+                            ratio_limit = float(c.get("max_cost_to_risk", 0.20))
+                            info.append("estimated round-trip cost INR %.2f is %.2f%% of stop risk INR %.2f"
+                                        % (guard["cost_inr"], guard["cost_to_risk"] * 100, guard["risk_inr"]))
+                            if guard["cost_to_risk"] > ratio_limit:
+                                later.append("cost-to-risk: estimated cost INR %.2f is %.2f%% of stop risk, "
+                                             "over max_cost_to_risk %.2f; skip this trade"
+                                             % (guard["cost_inr"], guard["cost_to_risk"] * 100, ratio_limit))
+                        except (ValueError, CostConfigError) as exc:
+                            later.append("cost-to-risk: cannot verify round-trip cost (%s); skip this trade" % exc)
                     cap = _f(c.get("max_loss_per_trade_usd"))
                     if cap and max_loss > cap + CENT:
                         later.append("loss: %s shares x %s risk a share = %s at the stop, over your %s max loss "

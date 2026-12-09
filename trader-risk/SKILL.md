@@ -97,6 +97,8 @@ How the numbers work:
   minimum (Regulatory Notice 26-10, effective June 4, 2026; firms may phase
   in until October 20, 2027), so some brokers still apply the old rule: turn
   `pdt_guard` on if yours does.
+- This pattern-day-trader check is a US-only compatibility guard. The `--market nse`
+  profile disables it; do not use a US account rule as an NSE cash-equity limit.
 
 Warnings do not block, but say them to the user: a LIVE account, a number
 sent as a number instead of a string, a stop that lives only in the plan and

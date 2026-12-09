@@ -17,7 +17,7 @@
   "enabled_skills": [
     "trader-scanner", "trader-news", "trader-entry", "trader-exit",
     "trader-timemachine", "trader-budget", "trader-risk", "trader-broker",
-    "trader-alerts", "trader-pelosi", "trader-analyst"
+    "trader-alerts", "trader-pelosi", "trader-analyst", "trader-journal", "trader-paperbot"
   ],
   "verify": ["Session and ticker behavior are preserved from the upstream repo; holiday data copied from its current 2026-2027 calendar and must be extended/verified for later years."]
 }

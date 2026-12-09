@@ -1,0 +1,18 @@
+{
+  "verify": "Example paper controls, not validated final limits. Confirm all values before automation.",
+  "opening_range_bars": 3,
+  "reward_to_risk": 2.0,
+  "max_trades_per_day": 3,
+  "max_daily_loss_inr": 1000,
+  "quantity": 1,
+  "capital_inr": 50000,
+  "max_cost_to_risk": 0.20,
+  "max_position_value_inr": null,
+  "max_position_pct_of_capital": 100,
+  "flat_by": "VERIFY_SET_BEFORE_USE",
+  "tick_size": 0.05,
+  "costs_file": "profiles/nse_costs.json",
+  "data_source": "yahoo",
+  "archive_dir": "trader/raw-bars",
+  "journal_file": "trader/paperbot.json"
+}

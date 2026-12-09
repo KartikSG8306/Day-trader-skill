@@ -43,6 +43,11 @@ Other flags: `--replays N`, `--seed N` (default 19), `--window N` (default 2
 bars), `--offline FILE` (a saved Yahoo chart JSON, `.json` or `.json.gz`),
 `--now "2026-10-19 10:15"` (New York time) to pin the clock.
 
+NSE after-cost output includes a side-by-side expectancy sensitivity at one,
+two, and three ticks of slippage per side. A setup is flagged when its
+after-cost expectancy is not positive at two ticks. Costs use the verified
+charge profile; the small-sample caution still applies.
+
 ## What it reads and writes
 
 | file | what |
