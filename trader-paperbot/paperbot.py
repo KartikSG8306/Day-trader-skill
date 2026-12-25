@@ -21,9 +21,10 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from common.decision_engine import opening_range_signal
-from common.market_math import (CostConfigError, cost_to_risk, load_cost_config,
+from common.market_math import (CostConfigError, cost_to_risk, load_cost_config, size_position,
                                 round_to_tick, round_trip_cost)
-from common.market_profile import holiday_calendar, load_profile
+from common.market_profile import holiday_calendar, load_profile, validate_flat_by
+from common.nse_session import BAR, MAX_MISSING, slot_count, slot_for
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_CONFIG = ROOT / "profiles" / "paperbot.json"
@@ -105,13 +106,16 @@ def verified_costs(path: Path) -> dict[str, Any]:
 def load_controls(path: Path = DEFAULT_CONFIG) -> dict[str, Any]:
     settings = read_json(path)
     for key in ("opening_range_bars", "reward_to_risk", "max_trades_per_day", "max_daily_loss_inr",
-                "quantity", "flat_by", "tick_size", "costs_file", "data_source", "archive_dir", "journal_file"):
+                "flat_by", "tick_size", "costs_file", "data_source", "archive_dir", "journal_file"):
         if key not in settings:
             raise PaperbotError(f"paperbot config missing {key}")
     settings.setdefault("max_cost_to_risk", 0.20)
     settings.setdefault("capital_inr", 50000)
+    settings.setdefault("risk_per_trade_percent", 1)
     settings.setdefault("max_position_value_inr", None)
     settings.setdefault("max_position_pct_of_capital", 100)
+    if "dhan_square_off_candidates" in settings:
+        validate_flat_by(settings["flat_by"], settings["dhan_square_off_candidates"])
     return settings
 
 
@@ -131,7 +135,7 @@ def adverse_price(price: float, side: str, slip_ticks: float, tick_size: float) 
 
 def _cost_for_trade(reference_entry: float, reference_exit: float, fill_entry: float,
                     fill_exit: float, quantity: int, tick: float, config: dict[str, Any]) -> dict[str, float]:
-    charge = round_trip_cost(reference_entry, reference_exit, quantity, tick, config)
+    charge = round_trip_cost(reference_entry, reference_exit, quantity, tick, config, planning_estimate=True)
     slip = charge["slippage"]
     return {"pnl_before_costs_inr": charge["gross_pnl"], "costs_inr": charge["total"],
             "pnl_after_costs_inr": charge["net_pnl"], "fees_inr": round(charge["total"] - slip, 2),
@@ -159,16 +163,28 @@ def simulate_session(bars: list[dict[str, Any]], *, day: dt.date, symbol: str, d
     tick = float(tick_size or controls["tick_size"])
     cutoff_time = flat_time(flat_by or str(controls["flat_by"]))
     cutoff = dt.datetime.combine(day, cutoff_time, IST)
-    daily = [b for b in bars if parse_timestamp(b["timestamp"]).date() == day]
+    slots = slot_count(cutoff_time)
+    daily = [b for b in bars if parse_timestamp(b["timestamp"]).date() == day
+             and (slot_for(parse_timestamp(b["timestamp"])) is not None)
+             and slot_for(parse_timestamp(b["timestamp"])) < slots]
     daily.sort(key=lambda bar: parse_timestamp(bar["timestamp"]))
     daily = [dict(b, timestamp=parse_timestamp(b["timestamp"])) for b in daily]
     if not daily:
         raise PaperbotError(f"no bars for {symbol} on {day}")
-    if require_flat and daily[-1]["timestamp"] + dt.timedelta(minutes=5) < cutoff:
+    observed = {slot_for(b["timestamp"]) for b in daily}
+    if len(observed) != len(daily):
+        raise PaperbotError(f"{symbol} {day}: duplicate five-minute bars")
+    checked_slots = slots if require_flat else max(observed) + 1
+    missing = [i for i in range(checked_slots) if i not in observed]
+    if len(missing) > MAX_MISSING or 0 in missing:
+        raise PaperbotError(f"{symbol} {day}: gappy day ({len(missing)} missing bars before flat-by)")
+    if any(i in missing for i in range(int(controls["opening_range_bars"]))):
+        raise PaperbotError(f"{symbol} {day}: opening range has missing bars")
+    if require_flat and daily[-1]["timestamp"] + BAR < cutoff:
         raise PaperbotError(f"{symbol} {day}: archive ends before configured flat-by time {cutoff_time}")
-    quantity = int(controls["quantity"])
-    if quantity < 1 or int(controls["max_trades_per_day"]) < 1:
-        raise PaperbotError("quantity and max_trades_per_day must be positive")
+    entry_cutoff = flat_time(str(controls.get("entry_cutoff", "14:30")))
+    if int(controls["max_trades_per_day"]) < 1:
+        raise PaperbotError("max_trades_per_day must be positive")
     rr = float(controls["reward_to_risk"])
     slip = float(costs["slippage_ticks_per_side"]["value"])
     daily_limit = float(controls["max_daily_loss_inr"])
@@ -193,8 +209,11 @@ def simulate_session(bars: list[dict[str, Any]], *, day: dt.date, symbol: str, d
         signal_i = int(signal["signal_index"])
         fill_i = int(signal["fill_index"])
         signal_bar, entry_bar = daily[signal_i], daily[fill_i]
-        if entry_bar["timestamp"] >= cutoff:
+        if entry_bar["timestamp"] >= cutoff or entry_bar["timestamp"].time() >= entry_cutoff:
             break
+        if entry_bar["timestamp"] != signal_bar["timestamp"] + BAR:
+            next_signal_index = fill_i + 1
+            continue
         reference_entry = float(entry_bar["open"])
         fill_entry = adverse_price(reference_entry, "buy", slip, tick)
         stop = round_to_tick(float(signal["stop_reference"]), tick, "down")
@@ -202,18 +221,23 @@ def simulate_session(bars: list[dict[str, Any]], *, day: dt.date, symbol: str, d
             next_signal_index = fill_i + 1
             continue
         risk = fill_entry - stop
-        cap_value = float(controls["capital_inr"]) * float(controls["max_position_pct_of_capital"]) / 100.0
-        if controls.get("max_position_value_inr") is not None:
-            cap_value = min(cap_value, float(controls["max_position_value_inr"]))
-        cap_quantity = int(cap_value // fill_entry)
-        requested_quantity = quantity
-        quantity = min(requested_quantity, cap_quantity)
-        cap_reduced = quantity < requested_quantity
+        try:
+            sizing = size_position(
+                float(controls.get("capital_inr", 50000)), float(controls.get("risk_per_trade_percent", 1)), risk, tick,
+                max_position_value=(float(controls["max_position_value_inr"])
+                                    if controls.get("max_position_value_inr") is not None else None),
+                entry_price=fill_entry,
+                max_position_pct_of_capital=float(controls["max_position_pct_of_capital"]))
+        except ValueError as exc:
+            raise PaperbotError(f"cannot size paper trade: {exc}") from exc
+        cap_value = sizing["position_cap_inr"]
+        requested_quantity = sizing["quantity_before_position_caps"]
+        quantity = sizing["quantity"]
+        cap_reduced = sizing["cap_reduced_quantity"]
         if quantity < 1:
             skipped_trades.append({"signal_time": signal_bar["timestamp"].isoformat(), "symbol": symbol.upper(),
                                    "reason": "position cap cannot fund one share"})
             next_signal_index = fill_i + 1
-            quantity = requested_quantity
             continue
         guard = cost_to_risk(fill_entry, stop, quantity, tick, costs)
         if guard["cost_to_risk"] > float(controls["max_cost_to_risk"]):
@@ -223,7 +247,6 @@ def simulate_session(bars: list[dict[str, Any]], *, day: dt.date, symbol: str, d
                                    "reason": ("cost-to-risk %.4f exceeds max_cost_to_risk %.4f" %
                                               (guard["cost_to_risk"], float(controls["max_cost_to_risk"])))} )
             next_signal_index = fill_i + 1
-            quantity = requested_quantity
             continue
         target = round_to_tick(fill_entry + risk * rr, tick, "up")
         exit_bar = None
@@ -263,13 +286,14 @@ def simulate_session(bars: list[dict[str, Any]], *, day: dt.date, symbol: str, d
                 "fill_time": entry_bar["timestamp"].isoformat(), "fill_bar_index": fill_i,
                 "quantity": quantity, "reference_entry": reference_entry, "entry_fill": fill_entry,
                 "stop": stop, "target": target, "outcome": "open", "exit_price": None,
+                "risk_budget_inr": sizing["risk_budget_inr"],
+                "estimated_stop_risk_inr": sizing["estimated_risk_inr"],
                 "pnl_before_costs_inr": None, "costs_inr": None, "pnl_after_costs_inr": None,
                 "data_source": data_source, "cap_reduced_quantity": cap_reduced,
                 "quantity_before_position_cap": requested_quantity, "position_cap_inr": round(cap_value, 2),
                 "cap_note": (f"position cap reduced quantity from {requested_quantity} to {quantity}"
                              if cap_reduced else None),
             })
-            quantity = requested_quantity
             break
         fill_exit = adverse_price(exit_reference, "sell", slip, tick)
         accounting = _cost_for_trade(reference_entry, exit_reference, fill_entry, fill_exit,
@@ -284,6 +308,8 @@ def simulate_session(bars: list[dict[str, Any]], *, day: dt.date, symbol: str, d
             "exit_time": exit_bar["timestamp"].isoformat(), "outcome": outcome, "quantity": quantity,
             "reference_entry": reference_entry, "entry_fill": fill_entry, "stop": stop, "target": target,
             "reference_exit": exit_reference, "exit_fill": fill_exit, "data_source": data_source,
+            "risk_budget_inr": sizing["risk_budget_inr"],
+            "estimated_stop_risk_inr": sizing["estimated_risk_inr"],
             "cap_reduced_quantity": cap_reduced,
             "quantity_before_position_cap": requested_quantity, "position_cap_inr": round(cap_value, 2),
             "cap_note": (f"position cap reduced quantity from {requested_quantity} to {quantity}"
@@ -292,14 +318,16 @@ def simulate_session(bars: list[dict[str, Any]], *, day: dt.date, symbol: str, d
             "breakeven_move_ticks": int(math.ceil(accounting["costs_inr"] / quantity / tick)),
             **accounting,
         })
-        quantity = requested_quantity
         next_signal_index = daily.index(exit_bar) + 1
-    baseline = _session_baseline(daily, cutoff, quantity, tick, costs, slip)
+    baseline_quantity = max((int(t["quantity"]) for t in trade_records), default=0)
+    baseline = (_session_baseline(daily, cutoff, baseline_quantity, tick, costs, slip)
+                if baseline_quantity else None)
     sensitivity = {}
     for ticks in (1, 2, 3):
         # Re-price every accepted signal/exit at the common alternate slip assumption.
         cfg = {**costs, "slippage_ticks_per_side": {**costs["slippage_ticks_per_side"], "value": ticks}}
-        nets = [round_trip_cost(t["reference_entry"], t["reference_exit"], t["quantity"], tick, cfg)["net_pnl"]
+        nets = [round_trip_cost(t["reference_entry"], t["reference_exit"], t["quantity"], tick, cfg,
+                                planning_estimate=True)["net_pnl"]
                 for t in trade_records if t.get("reference_exit") is not None]
         sensitivity[str(ticks)] = {"trades": len(nets), "pnl_after_costs_inr": round(sum(nets), 2),
                                    "expectancy_after_costs_inr": round(sum(nets) / len(nets), 2) if nets else None}
@@ -307,7 +335,11 @@ def simulate_session(bars: list[dict[str, Any]], *, day: dt.date, symbol: str, d
     source = data_source or str(daily[0].get("source") or "unknown")
     strategy_key = json.dumps({"opening_range_bars": controls["opening_range_bars"], "rr": rr,
                                "max_trades": controls["max_trades_per_day"], "daily_loss": daily_limit,
-                               "quantity": quantity, "flat_by": cutoff_time.isoformat(), "tick": tick,
+                               "capital_inr": controls["capital_inr"],
+                               "risk_per_trade_percent": controls["risk_per_trade_percent"],
+                               "max_position_value_inr": controls.get("max_position_value_inr"),
+                               "max_position_pct_of_capital": controls["max_position_pct_of_capital"],
+                               "flat_by": cutoff_time.isoformat(), "tick": tick,
                                "costs": costs}, sort_keys=True, separators=(",", ":"))
     session_id = f"{day.isoformat()}|{symbol.upper()}|{hashlib.sha256(strategy_key.encode()).hexdigest()[:12]}"
     payload_hash = hashlib.sha256(json.dumps({
@@ -318,6 +350,8 @@ def simulate_session(bars: list[dict[str, Any]], *, day: dt.date, symbol: str, d
         "session_id": session_id, "payload_hash": payload_hash, "date": day.isoformat(),
         "symbol": symbol.upper(), "strategy": "opening-range-breakout", "data_source": source,
         "bars": len(daily), "trades": trade_records, "skipped_trades": skipped_trades,
+        "capital_inr": float(controls.get("capital_inr", 50000)),
+        "risk_per_trade_percent": float(controls.get("risk_per_trade_percent", 1)),
         "cost_sensitivity_ticks_per_side": sensitivity,
         "expectancy_positive_at_2_ticks": expectancy_2 is not None and expectancy_2 > 0,
         "setup_cost_warning": "after-cost expectancy is not positive at 2 ticks per side"

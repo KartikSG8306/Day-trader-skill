@@ -3,11 +3,13 @@ import datetime as dt
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stdout
 import io
 from pathlib import Path
 
 from _load import ROOT, load
+from common.market_math import size_position
 
 bot = load("trader-paperbot", "paperbot")
 journal = load("trader-journal", "journal")
@@ -43,11 +45,48 @@ def sample_bars():
 class PaperbotTests(unittest.TestCase):
     def setUp(self):
         self.controls = {"opening_range_bars": 2, "reward_to_risk": 2, "max_trades_per_day": 3,
-                         "max_daily_loss_inr": 1000, "quantity": 1, "flat_by": "09:40",
+                         "max_daily_loss_inr": 1000, "flat_by": "09:40",
                          "tick_size": 0.05, "costs_file": "", "data_source": "yahoo",
                          "archive_dir": "", "journal_file": "", "max_cost_to_risk": 0.5,
-                         "capital_inr": 50000, "max_position_value_inr": None,
+                         "capital_inr": 50000, "risk_per_trade_percent": 1,
+                         "max_position_value_inr": None,
                          "max_position_pct_of_capital": 100}
+
+    def test_shipping_config_uses_risk_sizing_and_1500_flat_by(self):
+        controls = bot.load_controls()
+        self.assertNotIn("quantity", controls)
+        self.assertEqual(controls["risk_per_trade_percent"], 1)
+        self.assertEqual(controls["capital_inr"], 50000)
+        self.assertEqual(controls["flat_by"], "15:00")
+        nse = json.loads((Path(ROOT) / "profiles" / "nse.json").read_text(encoding="utf-8"))
+        self.assertEqual(nse["default_flat_by"], "15:00")
+
+    def test_missing_bars_are_counted_only_before_flat_by(self):
+        start = dt.datetime(2026, 12, 9, 9, 15, tzinfo=bot.IST)
+        bars = [{**sample_bars()[0], "timestamp": start + dt.timedelta(minutes=5 * i)}
+                for i in range(76)]
+        def replay(rows):
+            return bot.simulate_session(rows, day=start.date(), symbol="SYNTHA.NS",
+                                        data_source="fixture", controls=self.controls,
+                                        costs=verified_costs(), flat_by="15:00")
+        two_gaps = [b for i, b in enumerate(bars) if i not in (8, 9)]
+        self.assertEqual(replay(two_gaps)["bars"], 67)
+        with self.assertRaisesRegex(bot.PaperbotError, "gappy day"):
+            replay([b for i, b in enumerate(bars) if i not in (8, 9, 10)])
+
+    def test_entry_at_1430_is_blocked(self):
+        start = dt.datetime(2026, 12, 9, 9, 15, tzinfo=bot.IST)
+        bars = [{**sample_bars()[0], "timestamp": start + dt.timedelta(minutes=5 * i)}
+                for i in range(69)]
+        def signal(rows, index, opening):
+            if rows[index]["timestamp"].time() == dt.time(14, 25):
+                return {"signal_index": index, "fill_index": index + 1, "stop_reference": 99}
+            return None
+        with patch.object(bot, "opening_range_signal", side_effect=signal):
+            result = bot.simulate_session(bars, day=start.date(), symbol="SYNTHA.NS",
+                                          data_source="fixture", controls=self.controls,
+                                          costs=verified_costs(), flat_by="15:00")
+        self.assertEqual(result["trades"], [])
 
     def test_signal_uses_only_the_bar_available_at_signal_time(self):
         bars = sample_bars()
@@ -72,7 +111,12 @@ class PaperbotTests(unittest.TestCase):
         self.assertEqual(trade["data_source"], "synthetic-fixture")
         self.assertIn("cost_in_r", trade)
         self.assertIn("breakeven_move_ticks", trade)
+        self.assertEqual(trade["risk_budget_inr"], 500)
+        self.assertEqual(result["risk_per_trade_percent"], 1)
         self.assertEqual(set(result["cost_sensitivity_ticks_per_side"]), {"1", "2", "3"})
+        expected = size_position(50000, 1, trade["entry_fill"] - trade["stop"], 0.05,
+                                 entry_price=trade["entry_fill"], max_position_pct_of_capital=100)
+        self.assertEqual(trade["quantity"], expected["quantity"])
 
     def test_cost_to_risk_filter_skips_signal_with_reason(self):
         controls = dict(self.controls, max_cost_to_risk=0.10)
@@ -83,7 +127,7 @@ class PaperbotTests(unittest.TestCase):
         self.assertIn("cost-to-risk", result["skipped_trades"][0]["reason"])
 
     def test_position_cap_reduces_quantity_and_is_logged(self):
-        controls = dict(self.controls, quantity=20, max_position_value_inr=500)
+        controls = dict(self.controls, max_position_value_inr=500)
         result = bot.simulate_session(sample_bars(), day=dt.date(2026, 12, 9), symbol="SYNTHA.NS",
                                       data_source="synthetic-fixture", controls=controls,
                                       costs=verified_costs(), flat_by="09:40")

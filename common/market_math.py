@@ -32,6 +32,10 @@ def round_to_tick(value: float, tick_size: float, direction: str = "nearest") ->
     return float((ticks * tick_d).quantize(tick_d))
 
 
+def _whole_shares(value: float, price: float) -> int:
+    return int((Decimal(str(value)) / Decimal(str(price))).to_integral_value(rounding=ROUND_FLOOR))
+
+
 def size_position(capital: float, risk_percent: float, stop_distance: float,
                   tick_size: float, *, max_position_value: float | None = None,
                   entry_price: float | None = None,
@@ -42,7 +46,7 @@ def size_position(capital: float, risk_percent: float, stop_distance: float,
         raise ValueError("stop_distance cannot be negative and tick_size must be positive")
     risk_budget = capital * risk_percent / 100.0
     effective_distance = max(stop_distance, tick_size)
-    quantity = int(risk_budget // effective_distance)
+    quantity = _whole_shares(risk_budget, effective_distance)
     uncapped_quantity = quantity
     percent_cap = capital * max_position_pct_of_capital / 100.0
     if not 0 < max_position_pct_of_capital <= 100:
@@ -51,13 +55,16 @@ def size_position(capital: float, risk_percent: float, stop_distance: float,
     if max_position_value is not None:
         if entry_price is None or entry_price <= 0:
             raise ValueError("positive entry_price is required when max_position_value is set")
+        if max_position_value <= 0:
+            raise ValueError("max_position_value must be positive when set")
         cap_value = min(cap_value, max_position_value)
     if entry_price is not None:
-        quantity = min(quantity, int(cap_value // entry_price))
+        quantity = min(quantity, _whole_shares(cap_value, entry_price))
     return {
         "capital_inr": round(capital, 2), "risk_budget_inr": round(risk_budget, 2),
         "stop_distance_inr": round(stop_distance, 4), "sizing_distance_inr": round(effective_distance, 4),
         "quantity": max(0, quantity), "estimated_risk_inr": round(max(0, quantity) * effective_distance, 2),
+        "quantity_before_position_caps": uncapped_quantity,
         "position_value_inr": round(max(0, quantity) * float(entry_price or 0), 2),
         "position_cap_inr": round(cap_value, 2), "cap_reduced_quantity": quantity < uncapped_quantity,
         "reason": "quantity rounds to zero under the configured risk budget" if quantity <= 0 else "sized",
@@ -86,7 +93,7 @@ def _required_value(config: dict[str, Any], key: str) -> tuple[float, str]:
 
 
 def round_trip_cost(entry: float, exit: float, quantity: int, tick_size: float,
-                    config: dict[str, Any]) -> dict[str, float]:
+                    config: dict[str, Any], *, planning_estimate: bool = False) -> dict[str, float]:
     """Calculate charges from user-verified values and explicitly verified bases.
 
     Rates are fractions of turnover (0.003% is 0.00003). Supported bases are
@@ -115,7 +122,11 @@ def round_trip_cost(entry: float, exit: float, quantity: int, tick_size: float,
         elif basis == "fees_before_gst":
             raise CostConfigError(f"fees_before_gst is only valid for GST, not {key}")
         elif basis in notionals:
-            amounts[key] = _round_charge(rate * notionals[basis], config[key].get("rounding", "nearest_paisa"))
+            rounding = config[key].get("rounding", "nearest_paisa")
+            # Per-trade planning must not erase small STT or stamp duty by rounding to whole rupees.
+            if planning_estimate and rounding == "nearest_rupee":
+                rounding = "nearest_paisa"
+            amounts[key] = _round_charge(rate * notionals[basis], rounding)
         else:
             raise CostConfigError(f"unsupported or unverified basis {basis!r} for {key}")
     gst_rate, gst_basis = _required_value(config, "gst")
@@ -140,7 +151,7 @@ def cost_sensitivity(entry: float, exit: float, quantity: int, tick_size: float,
     for slip_ticks in ticks:
         alternate = {**config, "slippage_ticks_per_side": {
             **config["slippage_ticks_per_side"], "value": slip_ticks}}
-        charge = round_trip_cost(entry, exit, quantity, tick_size, alternate)
+        charge = round_trip_cost(entry, exit, quantity, tick_size, alternate, planning_estimate=True)
         results[str(slip_ticks)] = {"costs_inr": charge["total"], "pnl_after_costs_inr": charge["net_pnl"]}
     return results
 
@@ -150,7 +161,7 @@ def cost_to_risk(entry: float, stop: float, quantity: int, tick_size: float,
     """Compare modeled round-trip cost to the rupee loss at the planned stop."""
     if quantity <= 0 or entry <= 0 or stop >= entry:
         raise ValueError("long trade needs positive quantity and entry above stop")
-    charge = round_trip_cost(entry, stop, quantity, tick_size, config)
+    charge = round_trip_cost(entry, stop, quantity, tick_size, config, planning_estimate=True)
     risk_inr = round((entry - stop) * quantity, 2)
     return {"cost_inr": charge["total"], "risk_inr": risk_inr,
             "cost_to_risk": round(charge["total"] / risk_inr, 6) if risk_inr else float("inf")}

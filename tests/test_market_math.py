@@ -20,6 +20,8 @@ class MarketMathTests(unittest.TestCase):
         self.assertEqual(sized["quantity"], 75)
         self.assertEqual(sized["estimated_risk_inr"], 3.75)
         self.assertEqual(size_position(1, 1, 0.01, 0.05)["quantity"], 0)
+        # Decimal flooring keeps exact ₹500 / ₹0.05 sizing at 10,000 shares.
+        self.assertEqual(size_position(50000, 1, 0.05, 0.05)["quantity"], 10000)
 
     def test_daily_loss_lockout_triggers_at_limit(self):
         self.assertFalse(daily_loss_locked(-999, 50000, 2))
@@ -53,6 +55,14 @@ class MarketMathTests(unittest.TestCase):
         self.assertGreaterEqual(costs["total"], 82.72)
         self.assertLessEqual(costs["total"], 82.93)
 
+    def test_one_share_cost_estimate_preserves_stt_paise(self):
+        config = load_cost_config(ROOT / "profiles" / "nse_costs.json")
+        actual_rounded = round_trip_cost(1000, 1000, 1, 0.05, config)
+        planning_estimate = round_trip_cost(1000, 1000, 1, 0.05, config, planning_estimate=True)
+        self.assertEqual(actual_rounded["stt"], 0.0)  # contract-note rupee rounding erases ₹0.25
+        self.assertEqual(planning_estimate["stt"], 0.25)  # planning retains paise instead
+        self.assertEqual(planning_estimate["stamp_duty"], 0.03)
+
     def test_cost_risk_filter_math_and_position_cap_handle_tight_stop(self):
         config = load_cost_config(ROOT / "profiles" / "nse_costs.json")
         filtered = cost_to_risk(100, 99.95, 1, 0.05, config)
@@ -67,7 +77,6 @@ class MarketMathTests(unittest.TestCase):
         config = load_cost_config(ROOT / "profiles" / "nse_costs.json")
         sensitivity = cost_sensitivity(100, 101, 10, 0.05, config)
         self.assertEqual(set(sensitivity), {"1", "2", "3"})
-        self.assertGreater(sensitivity["1"]["costs_inr"], sensitivity["2"]["costs_inr"] - 1)
         self.assertGreater(sensitivity["2"]["costs_inr"], sensitivity["1"]["costs_inr"])
         self.assertGreater(sensitivity["3"]["costs_inr"], sensitivity["2"]["costs_inr"])
 

@@ -5,15 +5,15 @@ description: Replay a configurable NSE cash-equity opening-range strategy one co
 
 # Trader Paperbot
 
-The default workflow is a causal replay of completed bars. It signals on a completed bar and fills at the next bar's open, with the configured slippage applied. It assumes the stop fills first if a bar touches stop and target, fills gaps at the bar open, and closes any position by the configured flat-by time.
+The default workflow is a causal replay of completed bars. It signals on a completed bar and fills at the next bar's open, with the configured slippage applied. It assumes the stop fills first if a bar touches stop and target, fills gaps at the bar open, and closes any position by the configured flat-by time. Quantity uses the shared `common.market_math.size_position` code used by `trader-budget`: the default risk budget is 1% of ₹50,000 (₹500), then position caps are applied.
 
 ## Run an offline replay
 
 ```text
-python trader-paperbot/paperbot.py replay --bars tests/fixtures/syntha_synthetic.json.gz --date 2025-09-01 --flat-by 15:15
+python trader-paperbot/paperbot.py replay --bars tests/fixtures/syntha_synthetic.json.gz --date 2025-09-01 --flat-by 15:10
 ```
 
-The cost model is mandatory. `profiles/nse_costs.json` is prefilled from Dhan's published retail pricing and the user-selected one-tick slippage assumption. Review the exchange-rate caveat and verify values against your contract note. The program refuses after-cost P&L if any fee, basis, or slippage input is marked unverified. Controls are in `profiles/paperbot.json`, including `max_cost_to_risk` (default 0.20), `max_position_value_inr` (no hard rupee cap unless set), and `max_position_pct_of_capital` (default 100). A rejected signal records its cost-to-risk reason. Results include after-cost sensitivity at one, two, and three slippage ticks per side, a warning when two-tick expectancy is not positive, a same-session buy-and-hold baseline, and an idempotent session key.
+The cost model is mandatory. `profiles/nse_costs.json` is prefilled from Dhan's published retail pricing and the user-selected one-tick slippage assumption. Simulated/planned costs preserve paise on per-trade STT and stamp duty estimates so tiny share quantities do not round those fees to zero; closed journal records use the configured contract-note rounding. Review the exchange-rate caveat and verify values against your contract note. Controls are in `profiles/paperbot.json`, including `max_cost_to_risk` (default 0.20), `max_position_value_inr` (no hard rupee cap unless set), and `max_position_pct_of_capital` (default 100). A rejected signal records its cost-to-risk reason. Results include after-cost sensitivity at one, two, and three slippage ticks per side, a warning when two-tick expectancy is not positive, a same-session buy-and-hold baseline, and an idempotent session key.
 
 ## Optional live paper loop
 

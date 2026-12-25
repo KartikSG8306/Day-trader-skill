@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from common.market_profile import activate_profile, consume_market_argument, load_profile
+from common.market_profile import activate_profile, consume_market_argument, load_profile, validate_flat_by
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +20,16 @@ class MarketProfileTests(unittest.TestCase):
         self.assertEqual(profile.session_open.isoformat(timespec="minutes"), "09:15")
         self.assertEqual(profile.localize(datetime(2025, 1, 1, 4, 0, tzinfo=timezone.utc)).hour, 9)
         self.assertEqual(profile.timezone.key, "Asia/Kolkata")
+
+    def test_flat_by_must_be_ten_minutes_before_earliest_dhan_candidate(self):
+        validate_flat_by("15:00", ["15:10", "15:20"])
+        for invalid in ("15:01", "15:10", "15:20"):
+            with self.subTest(flat_by=invalid), self.assertRaisesRegex(ValueError, "at least 10 minutes"):
+                validate_flat_by(invalid, ["15:10", "15:20"])
+
+    def test_nse_profile_declares_candidates_and_valid_default(self):
+        profile = load_profile("nse")
+        self.assertEqual(profile.default_flat_by, "15:00")
 
     def test_environment_selects_profile_and_explicit_argument_wins(self):
         self.assertEqual(load_profile(environ={"TRADER_MARKET": "nse"}).name,

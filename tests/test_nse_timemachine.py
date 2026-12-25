@@ -1,4 +1,5 @@
 import unittest
+import datetime as dt
 
 from _load import load
 from common.market_profile import activate_profile, load_profile
@@ -28,6 +29,29 @@ class NseTimeMachineTests(unittest.TestCase):
                 "entry": 100, "stop": 101, "target": 98,
                 "entry_time": "10:00", "interval": "5m",
             })
+
+    def test_nse_entry_cutoff_is_exclusive(self):
+        plan = {"symbol": "RELIANCE", "side": "buy", "date": "2026-10-19",
+                "entry": 100, "stop": 99, "target": 102, "interval": "5m"}
+        tm.normalize_plan(dict(plan, entry_time="14:25"))
+        with self.assertRaisesRegex(tm.TMError, "before 14:30"):
+            tm.normalize_plan(dict(plan, entry_time="14:30"))
+
+    def test_nse_sessions_use_flat_by_and_reject_more_than_two_gaps(self):
+        from common.nse_session import slot_count
+        count = slot_count(dt.time(15))
+        self.assertEqual(count, 69)
+        complete = {i: {"c": 100, "o": 100, "h": 101, "l": 99} for i in range(count)}
+        days = {"2026-10-15": complete,
+                "2026-10-16": {i: b for i, b in complete.items() if i not in (8, 9)},
+                "2026-10-17": {i: b for i, b in complete.items() if i not in (8, 9, 10)}}
+        sessions, excluded = tm.full_sessions(days, "2026-10-18", count)
+        self.assertEqual([d for d, _ in sessions], ["2026-10-15", "2026-10-16"])
+        self.assertIsNone(sessions[1][1][8])
+        self.assertEqual(excluded[0]["reason"], "gappy day")
+        pool = tm.build_pool(sessions)
+        self.assertEqual(len(pool), 69)
+        self.assertEqual(len(pool[8]), 1)
 
     def test_nse_profile_cost_model_applies_tax_and_slippage(self):
         config = tm.load_cost_config(__import__("pathlib").Path(__file__).resolve().parents[1]

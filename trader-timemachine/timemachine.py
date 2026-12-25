@@ -69,6 +69,7 @@ import sys as _sys
 
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 from common.market_profile import activate_profile, consume_market_argument, load_profile
+from common.nse_session import slot_count
 from common.market_math import CostConfigError, load_cost_config, round_to_tick, round_trip_cost
 import datetime
 import gzip
@@ -334,7 +335,7 @@ def split_sessions(bars):
     return days
 
 
-def full_sessions(days, before):
+def full_sessions(days, before, nse_slots=None):
     """Full sessions (all 78 bars) strictly before the plan's date, oldest first,
     and the short ones that were left out (half days, gaps)."""
     full, short = [], []
@@ -342,6 +343,15 @@ def full_sessions(days, before):
         if d >= before:
             continue
         s = days[d]
+        if nse_slots is not None:
+            missing = [i for i in range(nse_slots) if i not in s]
+            if len(missing) > 2 or 0 in missing:
+                short.append({"date": d, "bars": nse_slots - len(missing),
+                              "reason": "gappy day" if len(missing) > 2 else "missing opening bar",
+                              "missing_slots": missing})
+            else:
+                full.append((d, [s.get(i) for i in range(nse_slots)]))
+            continue
         if len(s) == SESSION_BARS:
             full.append((d, [s[i] for i in range(SESSION_BARS)]))
         else:
@@ -353,9 +363,11 @@ def full_sessions(days, before):
 
 def build_pool(sessions):
     """pool[i] = every past session's bar i as (o, h, l, c) / bar i-1's close, in date order."""
-    pool = [[] for _ in range(SESSION_BARS)]
+    pool = [[] for _ in range(len(sessions[0][1]) if sessions else SESSION_BARS)]
     for _, D in sessions:
-        for i in range(1, SESSION_BARS):
+        for i in range(1, len(D)):
+            if D[i] is None or D[i - 1] is None:
+                continue
             pc = D[i - 1]["c"]
             pool[i].append((D[i]["o"] / pc, D[i]["h"] / pc, D[i]["l"] / pc, D[i]["c"] / pc))
     return pool
@@ -373,7 +385,12 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
     r_target = round(((target - entry) if long else (entry - target)) / risk, 4)
 
     def slot(rng, i):
-        return i if window == 0 else min(SESSION_BARS - 1, max(1, i + rng.randint(-window, window)))
+        candidate = i if window == 0 else min(len(pool) - 1, max(1, i + rng.randint(-window, window)))
+        if pool[candidate]:
+            return candidate
+        if pool[i]:
+            return i
+        raise TMError(f"no observed returns for bar slot {i}")
 
     rng = random.Random(seed)
     choice = rng.choice
@@ -410,14 +427,14 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
         closes.append(p)
         if cost_config is not None:
             exit_price = exit_price if exit_price is not None else p
-            cost = round_trip_cost(entry, exit_price, quantity, TICK_SIZE, cost_config)
+            cost = round_trip_cost(entry, exit_price, quantity, TICK_SIZE, cost_config, planning_estimate=True)
             net_per_share.append(cost["net_pnl"] / quantity)
             cost_per_share.append(cost["total"] / quantity)
             for ticks in sensitivity_nets:
                 alternate = {**cost_config, "slippage_ticks_per_side": {
                     **cost_config["slippage_ticks_per_side"], "value": ticks}}
                 sensitivity_nets[ticks].append(round_trip_cost(entry, exit_price, quantity,
-                                                               TICK_SIZE, alternate)["net_pnl"])
+                                                               TICK_SIZE, alternate, planning_estimate=True)["net_pnl"])
         if keep:
             paths.append(path)
     cnt = {x: outcomes.count(x) for x in ("target", "stop", "close")}
@@ -519,7 +536,10 @@ def history_replay(sessions, rule, last, side="buy", cost_config=None, quantity=
     trades = []
     for d, D in sessions:
         oh, ol = opening_range(D, n)
-        kk = next((i for i in range(n, last + 1) if (D[i]["c"] > oh if long else D[i]["c"] < ol)), None)
+        entry_last = last
+        if MARKET_PROFILE.timezone.key == "Asia/Kolkata" and MARKET_PROFILE.no_entries_after:
+            entry_last = min(last, (parse_clock(MARKET_PROFILE.no_entries_after, "entry cutoff") - OPEN_MIN) // 5 - 2)
+        kk = next((i for i in range(n, entry_last + 1) if (D[i]["c"] > oh if long else D[i]["c"] < ol)), None)
         if kk is None:
             continue
         e = round_to_tick(D[kk]["c"], TICK_SIZE, "nearest")
@@ -543,7 +563,8 @@ def history_replay(sessions, rule, last, side="buy", cost_config=None, quantity=
         cl = D[last]["c"]
         exit_price = t if oc == "target" else s if oc == "stop" else cl
         gross_pnl = ((exit_price - e) if long else (e - exit_price)) * (quantity if cost_config is not None else 1)
-        costs = round_trip_cost(e, exit_price, quantity, TICK_SIZE, cost_config) if cost_config is not None else None
+        costs = round_trip_cost(e, exit_price, quantity, TICK_SIZE, cost_config,
+                                planning_estimate=True) if cost_config is not None else None
         net_pnl = costs["net_pnl"] if costs is not None else gross_pnl
         R = net_pnl / (risk * (quantity if cost_config is not None else 1))
         trades.append({"date": d, "time": clock12(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
@@ -656,6 +677,10 @@ def normalize_plan(raw, src="flags"):
     if not 0 <= k <= SESSION_BARS - 2:
         raise TMError("the entry must close between 9:35 AM and 3:55 PM to leave bars to replay "
                       "(got %s)" % clock12(OPEN_MIN + 5 * (k + 1)))
+    if MARKET_PROFILE.timezone.key == "Asia/Kolkata" and MARKET_PROFILE.no_entries_after:
+        cutoff = parse_clock(MARKET_PROFILE.no_entries_after, "entry cutoff")
+        if OPEN_MIN + 5 * (k + 1) >= cutoff:
+            raise TMError("entry must be before %s IST" % clock24(cutoff))
     orng = raw.get("opening_range") or {}
     or_min = orng.get("minutes", 15) if isinstance(orng, dict) else 15
     try:
@@ -823,11 +848,19 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     if not eb["l"] - 0.01 <= plan["entry"] <= eb["h"] + 0.01:
         warn.append("the plan's entry %.2f is outside that bar's range %.2f to %.2f"
                     % (plan["entry"], eb["l"], eb["h"]))
-    sessions, short = full_sessions(days, plan["date"])
+    nse_slots = None
+    if MARKET_PROFILE.timezone.key == "Asia/Kolkata":
+        flat = datetime.time.fromisoformat(plan.get("flat_by") or MARKET_PROFILE.default_flat_by)
+        nse_slots = slot_count(flat)
+        if last >= nse_slots:
+            raise TMError("--until must be no later than the NSE flat-by time")
+    sessions, short = full_sessions(days, plan["date"], nse_slots)
     if len(sessions) < MIN_SESSIONS:
         raise TMError("only %d full session(s) of %s before %s in the data; the time machine needs at least %d"
                       % (len(sessions), sym, plan["date"], MIN_SESSIONS))
     pool = build_pool(sessions)
+    if nse_slots is not None and any(not pool[i] for i in range(1, last + 1)):
+        raise TMError("not enough observed bars to build the requested NSE replay window")
     if cost_config is not None:
         try:
             round_trip_cost(plan["entry"], plan["entry"], quantity, TICK_SIZE, cost_config)
@@ -842,7 +875,11 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     plan_out = {kk: v for kk, v in plan.items() if v is not None}
     if rule:
         plan_out["stop_rule"] = rule["stop_rule"]
-        history = history_replay(sessions, rule, last, plan["side"], cost_config, quantity)
+        history_sessions = [(d, bars) for d, bars in sessions
+                            if all(b is not None for b in bars[:last + 1])]
+        history = history_replay(history_sessions, rule, last, plan["side"], cost_config, quantity)
+        if len(history_sessions) != len(sessions):
+            warn.append("Historical rule replay excluded sessions with missing bars in the replay window.")
     else:
         history = {"sessions": len(sessions), "triggered": 0, "rule": None, "trades": [],
                    "note": "skipped: the history replay knows the opening-range breakout (orb) only, "

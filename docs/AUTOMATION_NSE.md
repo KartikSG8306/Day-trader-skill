@@ -5,9 +5,9 @@ Automation runs the local, broker-isolated paper workflow only. Use `premarket` 
 ## Values to configure first
 
 - Add current holiday dates and special-session close times to `profiles/nse_holidays.json`, and list covered years in `verified_years`.
-- Replace `VERIFY_SET_BEFORE_USE` in `profiles/paperbot.json` with a conservative intraday flat-by time that precedes Dhan's verified square-off time.
+- `default_flat_by` and paperbot `flat_by` are set to 15:00 IST. Validation requires at least 10 minutes before the earliest configured candidate in `dhan_square_off_candidates` (`15:10`, `15:20`). Recheck Dhan's applicable product/account cutoff before unattended use.
 - Review brokerage, STT rounding, exchange transaction, SEBI, IPFT, stamp duty rounding, GST basis, and slippage in `profiles/nse_costs.json` against your Dhan contract note. Dhan's customer pricing page lists the configured NSE exchange rate, while NSE's member tariff is tiered by monthly volume. The configured one-tick slippage is your starting assumption, not a published fee. Commands refuse P&L if any field is marked unverified.
-- Review `max_trades_per_day`, `max_daily_loss_inr`, `quantity`, `opening_range_bars`, `reward_to_risk`, and `tick_size` in `profiles/paperbot.json`.
+- Review `capital_inr`, `risk_per_trade_percent`, `max_cost_to_risk`, the position caps, `max_trades_per_day`, `max_daily_loss_inr`, `opening_range_bars`, `reward_to_risk`, and `tick_size` in `profiles/paperbot.json`. Quantity is sized from risk and stop distance, not a fixed one-share setting.
 - Set `PAPERBOT_SYMBOLS` to a comma-separated list of current NSE cash-equity symbols ending in `.NS`, or pass `--symbol` directly.
 - Keep `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in the runner's secret store if you enable notifications. They are optional and never written into the journal.
 

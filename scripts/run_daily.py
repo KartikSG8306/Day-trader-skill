@@ -8,6 +8,7 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -22,6 +23,7 @@ paperbot = importlib.util.module_from_spec(spec)
 assert spec.loader is not None
 spec.loader.exec_module(paperbot)
 IST = ZoneInfo("Asia/Kolkata")
+DEFAULT_SYMBOLS = ["RELIANCE.NS"]
 
 
 def skip_reason(day: dt.date, holidays: dict) -> str | None:
@@ -40,7 +42,8 @@ def configured_symbols(args: argparse.Namespace) -> list[str]:
     if env.strip():
         return [item.strip().upper() if item.strip().upper().endswith(".NS") else item.strip().upper() + ".NS"
                 for item in env.split(",") if item.strip()]
-    return []
+    print("PAPERBOT_SYMBOLS is empty. Using default RELIANCE.NS.", file=sys.stderr)
+    return list(DEFAULT_SYMBOLS)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -52,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--costs", type=Path)
     parser.add_argument("--flat-by")
     parser.add_argument("--offline", type=Path, help="offline bars file for one symbol")
+    parser.add_argument("--output-dir", type=Path, help="collect dated journal, report and raw bars here")
     parser.add_argument("--now", help="pin current time for reproducible premarket checks")
     args = parser.parse_args(argv)
     try:
@@ -62,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         session_is_configured(profile, day)
         reason = skip_reason(day, holiday_map)
         if reason:
-            print(json.dumps({"status": "skipped", "date": day.isoformat(), "reason": reason}))
+            print(f"Skipping {day.isoformat()}: {reason}.")
             return 0
         settings = paperbot.load_controls(args.config)
         costs = args.costs or ROOT / settings["costs_file"]
@@ -115,6 +119,18 @@ def main(argv: list[str] | None = None) -> int:
                               "pnl_after_costs_inr": session["pnl_after_costs_inr"],
                               "baseline": session["baseline"]})
         result["sessions"] = summaries
+        if args.output_dir:
+            folder = args.output_dir / day.isoformat()
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "daily-report.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+            journal = ROOT / settings["journal_file"]
+            if journal.exists():
+                shutil.copy2(journal, folder / "journal.json")
+            for item in summaries:
+                archive = Path(item["raw_archive"])
+                if not archive.is_absolute():
+                    archive = ROOT / archive
+                shutil.copy2(archive, folder / archive.name)
         print(json.dumps(result, indent=2))
         paperbot.maybe_notify(f"NSE paperbot EOD {day}: " + "; ".join(
             f"{item['symbol']} ₹{item['pnl_after_costs_inr']:.2f} after costs" for item in summaries) +

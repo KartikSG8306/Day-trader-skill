@@ -5,6 +5,15 @@ on:
     - cron: "30 3 * * 1-5" # 09:00 Asia/Kolkata
     - cron: "10 10 * * 1-5" # 15:40 Asia/Kolkata
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Paperbot run mode
+        type: choice
+        options:
+          - premarket
+          - eod
+        default: eod
+        required: true
 
 permissions:
   contents: read
@@ -12,19 +21,41 @@ permissions:
 jobs:
   paper:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - name: Run premarket or end-of-day paper workflow
+      - name: Run paper workflow
         env:
+          SCHEDULE: ${{ github.event.schedule }}
+          MODE: ${{ inputs.mode }}
           PAPERBOT_SYMBOLS: ${{ vars.PAPERBOT_SYMBOLS }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          if [ "$(date -u +%H%M)" = "0330" ]; then
-            python scripts/run_daily.py premarket
-          else
-            python scripts/run_daily.py eod
-          fi
+          set -o pipefail
+          mode=$(python scripts/workflow_mode.py)
+          python scripts/run_daily.py "$mode" --output-dir artifacts/paperbot | tee "$RUNNER_TEMP/paperbot-output.txt"
+      - name: Publish daily summary
+        if: always()
+        run: |
+          {
+            echo "## NSE paperbot daily summary"
+            if [ -f "$RUNNER_TEMP/paperbot-output.txt" ]; then
+              echo '~~~'
+              cat "$RUNNER_TEMP/paperbot-output.txt"
+              echo '~~~'
+            else
+              echo "No daily output was produced."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload dated paper outputs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nse-paperbot-${{ github.run_id }}
+          path: artifacts/paperbot/
+          retention-days: 30
+          if-no-files-found: warn

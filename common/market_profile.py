@@ -58,6 +58,19 @@ def _parse_time(value: str, field: str) -> time:
         raise ValueError(f"Invalid {field}: {value!r}") from exc
 
 
+def validate_flat_by(flat_by: str, candidates: list[str], field: str = "flat_by") -> None:
+    """Require flat-by to precede every candidate square-off by at least 10 minutes."""
+    flat = _parse_time(flat_by, field)
+    if not candidates:
+        raise ValueError("dhan_square_off_candidates must contain at least one time")
+    parsed = [_parse_time(candidate, "dhan_square_off_candidates") for candidate in candidates]
+    earliest = min(parsed)
+    flat_minutes = flat.hour * 60 + flat.minute
+    earliest_minutes = earliest.hour * 60 + earliest.minute
+    if flat_minutes > earliest_minutes - 10:
+        raise ValueError(f"{field} {flat_by} must be at least 10 minutes earlier than earliest Dhan square-off candidate {earliest.isoformat(timespec='minutes')}")
+
+
 def load_profile(name: str | None = None, *, environ: dict[str, str] | None = None,
                  profiles_dir: Path | None = None) -> MarketProfile:
     """Load a profile. Selection precedence: explicit name, TRADER_MARKET, us."""
@@ -84,6 +97,8 @@ def load_profile(name: str | None = None, *, environ: dict[str, str] | None = No
             raise ValueError(
                 f"{selected}: bars_per_session is {data['bars_per_session']}, but derives to {derived}"
             )
+        if "dhan_square_off_candidates" in data:
+            validate_flat_by(data["default_flat_by"], data["dhan_square_off_candidates"], "default_flat_by")
         return MarketProfile(
             name=data["name"], timezone=zone, session_open=opened,
             session_close=closed, bar_minutes=minutes, bars_per_session=derived,

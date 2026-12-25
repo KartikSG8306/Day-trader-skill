@@ -57,7 +57,8 @@ import sys as _sys
 
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 from common.market_profile import activate_profile, consume_market_argument, load_profile
-from common.market_math import cost_to_risk, load_cost_config
+from common.market_math import cost_to_risk, load_cost_config, size_position
+from pathlib import Path
 import datetime
 import json
 import math
@@ -371,11 +372,11 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     available = max(round(available, 2), 0.0)
 
     limits = []
-    max_loss = _f(c.get("max_loss_per_trade_usd"))
+    nse = "nse" in str(getattr(MARKET_PROFILE, "name", "")).lower() or "india" in str(getattr(MARKET_PROFILE, "name", "")).lower()
+    max_loss = _f(c.get("max_loss_per_trade_inr")) if nse else _f(c.get("max_loss_per_trade_usd"))
     if max_loss:
         limits.append({"name": "max loss", "usd": max_loss, "per": risk, "shares": shares_for(max_loss, risk),
                        "how": "%s max loss / %s risk a share" % (money(max_loss), _price(risk))})
-    nse = "nse" in str(getattr(MARKET_PROFILE, "name", "")).lower() or "india" in str(getattr(MARKET_PROFILE, "name", "")).lower()
     if nse:
         if "max_position_pct_of_capital" in (cfg or {}):
             cap_pct = _f(c.get("max_position_pct_of_capital"))
@@ -390,6 +391,18 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     hard_position_cap = _f(c.get("max_position_value_inr")) if nse else None
     if hard_position_cap is not None and hard_position_cap <= 0:
         raise SizeError("max_position_value_inr must be positive when set")
+    if nse:
+        risk_pct = float(c.get("risk_per_trade_percent", 1.0))
+        try:
+            shared_sizing = size_position(budget, risk_pct, risk, 0.05,
+                                          max_position_value=hard_position_cap, entry_price=ref,
+                                          max_position_pct_of_capital=cap_pct)
+        except ValueError as exc:
+            raise SizeError("NSE risk sizing failed: %s" % exc)
+        limits.append({"name": "risk budget", "inr": shared_sizing["risk_budget_inr"], "per": risk,
+                       "shares": shared_sizing["quantity_before_position_caps"],
+                       "how": "%s%% of %s = INR %.2f / %s stop risk per share" %
+                       (_num(risk_pct), money(budget), shared_sizing["risk_budget_inr"], _price(risk))})
     if cap_pct:
         cap = round(budget * cap_pct / 100.0, 2)
         if hard_position_cap is not None:
@@ -432,7 +445,10 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     if nse and qty > 0:
         cost_file = c.get("costs_file") or "profiles/nse_costs.json"
         try:
-            cost_guard = cost_to_risk(ref, stop, qty, 0.05, load_cost_config(__import__("pathlib").Path(cost_file)))
+            cost_path = Path(cost_file)
+            if not cost_path.is_absolute():
+                cost_path = Path(__file__).resolve().parents[1] / cost_path
+            cost_guard = cost_to_risk(ref, stop, qty, 0.05, load_cost_config(cost_path))
         except (OSError, ValueError) as exc:
             raise SizeError("cannot calculate NSE cost-to-risk guard: %s" % exc)
         limit_ratio = float(c.get("max_cost_to_risk", 0.20))

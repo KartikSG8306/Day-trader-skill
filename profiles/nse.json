@@ -6,12 +6,13 @@
   "bar_minutes": 5,
   "bars_per_session": 75,
   "no_entries_before": "09:30",
-  "no_entries_after": "15:00",
+  "no_entries_after": "14:30",
   "currency": "INR",
   "currency_symbol": "₹",
   "tick_size": 0.05,
   "holiday_file": "profiles/nse_holidays.json",
-  "default_flat_by": "VERIFY_SET_BEFORE_USE",
+  "dhan_square_off_candidates": ["15:10", "15:20"],
+  "default_flat_by": "15:00",
   "data_source": "yahoo",
   "symbol_suffix": ".NS",
   "liquidity_filter": {
@@ -27,7 +28,7 @@
     "trader-alerts", "trader-journal", "trader-paperbot"
   ],
   "verify": [
-    "Set default_flat_by to a time earlier than Dhan's intraday auto-square-off, after verifying the current broker rule.",
+    "default_flat_by must be at least 10 minutes before the earliest configured Dhan square-off candidate; the current 15:00 value is 10 minutes before 15:10.",
     "NSE holiday calendar is an empty template; populate it from the official NSE calendar.",
     "Tick size and all market rules should be checked against current official exchange and broker information.",
     "The entry window carries over the upstream 15-minute opening wait and 30-minute pre-close cutoff; review these user-configurable choices."
